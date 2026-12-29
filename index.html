@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Il mio armadio</title>
+<style>
+:root{--bg:#f5f0ec;--ink:#2d2328;--acc:#7d283c;--soft:#e8d6da}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--ink);font-size:clamp(15px,2.2vw,18px)}
+main{max-width:1100px;margin:auto;padding:16px}
+h1,h2{color:var(--acc)}
+input,select,button{font:inherit;padding:10px 14px;border-radius:10px;border:1px solid var(--soft)}
+button{background:var(--soft);color:var(--acc);border:0;cursor:pointer}
+button.forte{background:var(--acc);color:#fff}
+.riga{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
+.griglia{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px}
+.card{background:#fff;border-radius:14px;padding:8px;text-align:center}
+.card img{width:100%;aspect-ratio:1;object-fit:contain}
+.pezzi{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+[hidden]{display:none!important}
+#msg{min-height:1.4em;color:var(--acc)}
+</style>
+</head>
+<body>
+<main>
+<h1>Il mio armadio</h1>
+<p id="msg" role="status"></p>
+
+<form id="accesso" class="riga" hidden>
+  <input id="email" type="email" placeholder="Email" autocomplete="username" required>
+  <input id="password" type="password" placeholder="Password" autocomplete="current-password" required>
+  <button class="forte">Entra</button>
+</form>
+
+<div id="app" hidden>
+  <div class="riga">
+    <select id="cat">
+      <option value="sopra">Sopra</option><option value="pantaloni">Pantaloni</option>
+      <option value="scarpe">Scarpe</option><option value="giacche">Giacca</option>
+    </select>
+    <input id="file" type="file" accept="image/*" multiple>
+    <button id="esci">Esci</button>
+  </div>
+
+  <h2>Outfit</h2>
+  <div class="riga">
+    <button id="genera" class="forte">Genera outfit</button>
+    <label><input id="congiacca" type="checkbox"> con giacca</label>
+    <button id="salva">Salva</button>
+  </div>
+  <div id="anteprima" class="griglia"></div>
+
+  <h2>Salvati</h2>
+  <div id="salvati" class="griglia"></div>
+
+  <h2>Capi</h2>
+  <div id="capi" class="griglia"></div>
+</div>
+</main>
+
+<script>
+// La chiave "publishable" è pensata per stare nelle pagine: i dati li proteggono le regole RLS.
+const URL_BASE = 'https://xafvueazvechpwtfewno.supabase.co';
+const CHIAVE = 'sb_publishable_QNIcDOmtHONd2qMl0AUN_Q_htQ_Hs-o';
+const CATEGORIE = ['sopra', 'pantaloni', 'scarpe', 'giacche'];
+const $ = id => document.getElementById(id);
+let sessione = JSON.parse(localStorage.getItem('armadio') || 'null');
+let capi = [], outfit = [], scelti = {};
+const immagini = new Map();
+
+function dì(testo) { $('msg').textContent = testo || ''; }
+
+function ricorda(s) {
+  sessione = s;
+  if (s) localStorage.setItem('armadio', JSON.stringify(s));
+  else localStorage.removeItem('armadio');
+}
+
+async function token(tipo, corpo) {
+  const r = await fetch(`${URL_BASE}/auth/v1/token?grant_type=${tipo}`, {
+    method: 'POST',
+    headers: { apikey: CHIAVE, 'Content-Type': 'application/json' },
+    body: JSON.stringify(corpo)
+  });
+  if (!r.ok) throw new Error('Accesso non riuscito');
+  const d = await r.json();
+  ricorda({ access: d.access_token, refresh: d.refresh_token, scade: Date.now() + (d.expires_in - 60) * 1000 });
+}
+
+async function chiama(percorso, opzioni = {}) {
+  if (Date.now() > sessione.scade) await token('refresh_token', { refresh_token: sessione.refresh });
+  const r = await fetch(URL_BASE + percorso, {
+    ...opzioni,
+    headers: { apikey: CHIAVE, Authorization: 'Bearer ' + sessione.access, ...opzioni.headers }
+  });
+  if (!r.ok) throw new Error('Errore ' + r.status);
+  return r;
+}
+
+async function immagine(path) {
+  if (!immagini.has(path)) {
+    const b = await (await chiama('/storage/v1/object/authenticated/armadio/' + path)).blob();
+    immagini.set(path, URL.createObjectURL(b));
+  }
+  const img = new Image();
+  img.src = immagini.get(path);
+  img.alt = path.split('/')[1];
+  return img;
+}
+
+function bottone(testo, azione) {
+  const b = document.createElement('button');
+  b.textContent = testo;
+  b.onclick = () => azione().catch(e => dì(e.message));
+  return b;
+}
+
+function card() {
+  const d = document.createElement('div');
+  d.className = 'card';
+  return d;
+}
+
+async function carica() {
+  capi = await (await chiama('/rest/v1/armadio_capi?select=*&order=created_at.desc')).json();
+  outfit = await (await chiama('/rest/v1/armadio_outfit?select=*&order=created_at.desc')).json();
+  await disegna();
+}
+
+async function disegna() {
+  const nodi = [];
+  for (const c of capi) {
+    const d = card();
+    d.append(await immagine(c.path), bottone('Elimina', async () => {
+      if (!confirm('Eliminare questo capo?')) return;
+      await chiama('/rest/v1/armadio_capi?id=eq.' + c.id, { method: 'DELETE' });
+      await chiama('/storage/v1/object/armadio/' + c.path, { method: 'DELETE' });
+      await carica();
+    }));
+    nodi.push(d);
+  }
+  $('capi').replaceChildren(...nodi);
+
+  const salvati = [];
+  for (const o of outfit) {
+    const d = card(), pezzi = document.createElement('div');
+    pezzi.className = 'pezzi';
+    for (const k of CATEGORIE) {
+      const c = capi.find(x => x.id === o[k]);
+      if (c) pezzi.append(await immagine(c.path));
+    }
+    d.append(pezzi, bottone('Togli', async () => {
+      await chiama('/rest/v1/armadio_outfit?id=eq.' + o.id, { method: 'DELETE' });
+      await carica();
+    }));
+    salvati.push(d);
+  }
+  $('salvati').replaceChildren(...salvati);
+}
+
+async function genera() {
+  scelti = {};
+  const nodi = [];
+  for (const k of CATEGORIE) {
+    if (k === 'giacche' && !$('congiacca').checked) continue;
+    const lista = capi.filter(c => c.cat === k);
+    if (!lista.length) continue;
+    const c = lista[Math.floor(Math.random() * lista.length)];
+    scelti[k] = c.id;
+    const d = card();
+    d.append(await immagine(c.path));
+    nodi.push(d);
+  }
+  $('anteprima').replaceChildren(...nodi);
+  dì(nodi.length ? '' : 'Carica prima qualche foto');
+}
+
+// Ridimensiona a 600 px e converte in JPEG, come la pagina del Raspberry
+async function riduci(file) {
+  const b = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  const k = Math.min(1, 600 / Math.max(b.width, b.height));
+  const t = document.createElement('canvas');
+  t.width = b.width * k;
+  t.height = b.height * k;
+  const x = t.getContext('2d');
+  x.fillStyle = '#fff';
+  x.fillRect(0, 0, t.width, t.height);
+  x.drawImage(b, 0, 0, t.width, t.height);
+  return new Promise(ok => t.toBlob(ok, 'image/jpeg', .85));
+}
+
+$('file').onchange = async () => {
+  const files = [...$('file').files], cat = $('cat').value;
+  const utente = JSON.parse(atob(sessione.access.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub;
+  let fatte = 0;
+  for (const file of files) {
+    try {
+      const path = `${utente}/${cat}/${crypto.randomUUID()}.jpg`;
+      await chiama('/storage/v1/object/armadio/' + path, {
+        method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: await riduci(file)
+      });
+      try {
+        await chiama('/rest/v1/armadio_capi', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cat, path })
+        });
+      } catch (e) {  // senza la riga la foto resterebbe orfana
+        await chiama('/storage/v1/object/armadio/' + path, { method: 'DELETE' });
+        throw e;
+      }
+      fatte++;
+    } catch (e) { console.error(e); }
+    dì(`${fatte} di ${files.length} caricate`);
+  }
+  $('file').value = '';
+  await carica().catch(e => dì(e.message));
+};
+
+$('genera').onclick = () => genera().catch(e => dì(e.message));
+$('salva').onclick = async () => {
+  if (!Object.keys(scelti).length) return dì('Genera prima un outfit');
+  try {
+    await chiama('/rest/v1/armadio_outfit', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scelti)
+    });
+    dì('Outfit salvato');
+    await carica();
+  } catch (e) { dì(e.message); }
+};
+$('esci').onclick = () => { ricorda(null); location.reload(); };
+
+async function mostra() {
+  $('accesso').hidden = !!sessione;
+  $('app').hidden = !sessione;
+  if (sessione) await carica();
+}
+
+$('accesso').onsubmit = async e => {
+  e.preventDefault();
+  dì('');
+  try {
+    await token('password', { email: $('email').value, password: $('password').value });
+    $('password').value = '';
+    await mostra();
+  } catch (err) { dì(err.message); }
+};
+
+mostra().catch(e => { dì(e.message + ' - rientra'); ricorda(null); $('accesso').hidden = false; $('app').hidden = true; });
+</script>
+</body>
+</html>
