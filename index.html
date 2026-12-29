@@ -47,6 +47,10 @@ dialog::backdrop{background:#2d232899}
 dialog label{display:block;margin:10px 0}
 dialog select{width:100%;margin-top:4px;background:#fff}
 dialog .chip{display:inline-block;margin:0 4px 8px 0}
+.mappa{display:grid;grid-template-columns:repeat(2,1fr);gap:6px;margin-bottom:12px}
+.mappa button{min-height:52px}
+.mappa .largo{grid-column:1/-1}
+.pezzi img{cursor:pointer}
 .card.fisso{outline:3px solid var(--acc)}
 .pezzi{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;margin-bottom:6px}
 .vuoto{color:var(--grigio);text-align:center;padding:28px 12px;background:#fff;border-radius:16px;grid-column:1/-1}
@@ -87,8 +91,19 @@ nav button[aria-current=true]{color:var(--acc);font-weight:700;box-shadow:inset 
       <label class="chip"><input id="congiacca" type="checkbox"><span>Giacca</span></label>
       <label class="chip"><input id="conaccessori" type="checkbox"><span>Accessori</span></label>
     </div>
+    <div class="riga">
+      <label>Per <select id="occasione"><option value="">tutto</option><option>Casa</option><option>Lavoro</option><option>Sport</option><option>Elegante</option></select></label>
+      <button id="meteo">Meteo</button>
+      <select id="citta" aria-label="Città del meteo"></select>
+    </div>
     <button id="genera" class="forte grande">Crea un outfit</button>
     <div id="anteprima"></div>
+    <div id="azioni" class="riga" hidden>
+      <button id="indosso" class="forte">Indosso oggi</button>
+      <button id="bello">👍 Bello</button>
+      <button id="brutto">👎 No</button>
+      <button id="dove">Dove sono?</button>
+    </div>
     <button id="salva" class="grande" hidden>Salva questo outfit</button>
   </section>
 
@@ -103,6 +118,12 @@ nav button[aria-current=true]{color:var(--acc);font-weight:700;box-shadow:inset 
     <h2>Outfit salvati</h2>
     <p class="aiuto">"Indossa" lo riporta nella sezione Outfit.</p>
     <div id="salvati" class="griglia"></div>
+  </section>
+
+  <section id="s-altro" hidden>
+    <h2>Altro</h2>
+    <div id="sotto-altro" class="riga"></div>
+    <div id="altro"></div>
   </section>
 
   <section id="s-aggiungi" hidden>
@@ -130,6 +151,7 @@ nav button[aria-current=true]{color:var(--acc);font-weight:700;box-shadow:inset 
   <button data-s="outfit"><b>👗</b>Outfit</button>
   <button data-s="capi"><b>👕</b>Capi</button>
   <button data-s="salvati"><b>❤️</b>Salvati</button>
+  <button data-s="altro"><b>🗺️</b>Altro</button>
   <button data-s="aggiungi"><b>➕</b>Aggiungi</button>
 </nav>
 
@@ -177,10 +199,83 @@ const ZONA_DI = { giacche: 'asta', vestiti: 'asta', sopra: 'ripiano3', felpe: 'r
                   pantaloni: 'ripiano1s', gonne: 'ripiano1s' };
 const zona = c => c.zona || ZONA_DI[c.cat] || 'altrove';
 const CONTESTI = ['Casa', 'Lavoro', 'Sport', 'Elegante'];
-// si propone solo ciò che è pulito e di stagione (estate: da aprile a settembre)
+// si propone solo ciò che è pulito, di stagione e adatto all'occasione (estate: da aprile a settembre)
 function adatto(c) {
-  const mese = new Date().getMonth() + 1;
-  return !c.sporco && [undefined, 'Tutte', mese >= 4 && mese <= 9 ? 'Estate' : 'Inverno'].includes(c.stagione);
+  const mese = new Date().getMonth() + 1, per = $('occasione').value;
+  return !c.sporco && [undefined, 'Tutte', mese >= 4 && mese <= 9 ? 'Estate' : 'Inverno'].includes(c.stagione)
+    && (!per || !c.contesti?.length || c.contesti.includes(per));
+}
+
+// diario, settimana e voti: gli stessi del Raspberry
+let dati = { diario: {}, settimana: {}, voti: {} };
+const POSTI = { giacche: ['giacche'], felpe: ['felpe', 'maglioni'], sopra: ['sopra', 'vestiti'],
+                pantaloni: ['pantaloni', 'gonne'], scarpe: ['scarpe'] };
+const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const coppia = (a, b) => [a, b].sort().join('|');
+const capo = id => capi.find(c => c.id === id);
+
+async function leggiDati() {
+  const righe = await (await chiama('/rest/v1/armadio_dati?select=chiave,dati')).json();
+  dati = { diario: {}, settimana: {}, voti: {} };
+  for (const r of righe) dati[r.chiave] = r.dati;
+}
+
+async function cambiaDati(chiave, modifica) {
+  await leggiDati();  // prima si rilegge, per non sovrascrivere quello che ha fatto il Raspberry
+  modifica(dati[chiave]);
+  await chiama('/rest/v1/armadio_dati?on_conflict=user_id,chiave', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates' },
+    body: JSON.stringify({ chiave, dati: dati[chiave] })
+  });
+}
+
+// tinta di un capo in gradi; null se è un colore che sta con tutto (stesso calcolo del Raspberry)
+const tinte = new Map();
+async function preparaTinte() {
+  for (const c of capi) {
+    if (tinte.has(c.id)) continue;
+    const img = await immagine(c.path), tela = document.createElement('canvas');
+    await img.decode();
+    tela.width = tela.height = 24;
+    const x = tela.getContext('2d');
+    x.drawImage(img, 0, 0, 24, 24);
+    const d = x.getImageData(5, 5, 14, 14).data, somma = [0, 0, 0];
+    let n = 0, tinta = null;
+    for (let i = 0; i < d.length; i += 4) {
+      if (Math.min(d[i], d[i + 1], d[i + 2]) >= 225) continue;
+      for (let k = 0; k < 3; k++) somma[k] += d[i + k];
+      n++;
+    }
+    if (n) {
+      const [r, g, b] = somma.map(v => v / n / 255), max = Math.max(r, g, b), delta = max - Math.min(r, g, b);
+      const s = max ? delta / max : 0;
+      let h = !delta ? 0 : max === r ? ((g - b) / delta + 6) % 6 : max === g ? (b - r) / delta + 2 : (r - g) / delta + 4;
+      h *= 60;
+      const neutro = s < .25 || max < .22 || (h >= 200 && h <= 250 && max < .6) || (h >= 20 && h <= 50 && s < .5);
+      tinta = neutro ? null : h;
+    }
+    tinte.set(c.id, tinta);
+  }
+}
+
+function abbinamento(a, b) {
+  const x = tinte.get(a), y = tinte.get(b);
+  if (x == null || y == null) return 1;
+  const distanza = Math.min(Math.abs(x - y), 360 - Math.abs(x - y));
+  return distanza > 45 && distanza < 150 ? .15 : 1;
+}
+
+// più un capo non si mette più è probabile; i preferiti il triplo; contano colori e voti
+function pesca(lista, con = []) {
+  const pesi = lista.map(c => {
+    const giorni = Object.keys(dati.diario).filter(g => dati.diario[g].includes(c.id)).sort();
+    const passati = giorni.length ? Math.round((new Date(iso(new Date())) - new Date(giorni.at(-1))) / 864e5) : 30;
+    let p = (1 + Math.max(0, Math.min(passati, 30))) * (c.preferito ? 3 : 1);
+    for (const id of con) p *= abbinamento(c.id, id) * 2 ** Math.max(-3, Math.min(3, dati.voti[coppia(c.id, id)] || 0));
+    return p;
+  });
+  let punto = Math.random() * pesi.reduce((a, b) => a + b, 0);
+  return lista[pesi.findIndex(p => (punto -= p) < 0)] ?? lista.at(-1);
 }
 const $ = id => document.getElementById(id);
 let sessione = JSON.parse(localStorage.getItem('armadio') || 'null');
@@ -249,6 +344,7 @@ function card(etichetta) {
 async function carica() {
   capi = await (await chiama('/rest/v1/armadio_capi?select=*&order=created_at.desc')).json();
   outfit = await (await chiama('/rest/v1/armadio_outfit?select=*&order=created_at.desc')).json();
+  await leggiDati();
   await disegna();
 }
 
@@ -334,8 +430,128 @@ $('scheda-salva').onclick = async () => {
   } catch (e) { $('scheda').close(); dì(e.message); }
 };
 
+// --- Altro: settimana, mappa, valigia, statistiche ---
+let vista = 'settimana', zonaVista = '', valigia = [], giorni = 0;
+
+async function mostraOutfit(scelta) {
+  scelti = scelta;
+  fissi.clear();
+  vai('outfit');
+  await disegnaAnteprima();
+}
+
+async function scheda(c, sotto) {
+  const d = card(sotto ?? ZONE[zona(c)]);
+  d.append(await immagine(c.path));
+  d.querySelector('img').onclick = () => apriScheda(c);
+  return d;
+}
+
+async function griglia(lista, sotto) {
+  const g = document.createElement('div');
+  g.className = 'griglia';
+  for (const c of lista) g.append(await scheda(c, sotto?.(c)));
+  return g;
+}
+
+function titolo(testo) {
+  const h = document.createElement('h2');
+  h.textContent = testo;
+  return h;
+}
+
+async function settimana() {
+  const usati = new Set(), nuova = {};
+  await preparaTinte();
+  for (let n = 0; n < 7; n++) {
+    const giorno = new Date(), look = {};
+    giorno.setDate(giorno.getDate() + n);
+    for (const [posto, cat] of Object.entries(POSTI)) {
+      if (posto === 'pantaloni' && capo(look.sopra)?.cat === 'vestiti') continue;
+      if ((posto === 'giacche' && !$('congiacca').checked) || (posto === 'felpe' && !$('confelpa').checked)) continue;
+      const lista = capi.filter(c => cat.includes(c.cat) && adatto(c));
+      if (!lista.length) continue;
+      const liberi = lista.filter(c => !usati.has(c.id));
+      look[posto] = pesca(liberi.length ? liberi : lista, Object.values(look)).id;
+    }
+    Object.values(look).forEach(id => usati.add(id));
+    nuova[iso(giorno)] = look;
+  }
+  await cambiaDati('settimana', s => {
+    for (const g in s) delete s[g];
+    Object.assign(s, nuova);
+  });
+  await disegnaAltro();
+}
+
+async function fai(n) {
+  await preparaTinte();
+  giorni = n;
+  valigia = [];
+  for (const [posto, quanti] of [['sopra', n], ['pantaloni', Math.ceil(n / 2)], ['felpe', 1 + (n > 4)], ['giacche', 1], ['scarpe', 1 + (n > 4)]]) {
+    let resto = capi.filter(c => POSTI[posto].includes(c.cat) && adatto(c));
+    for (let i = 0; i < quanti && resto.length; i++) {
+      const c = pesca(resto, valigia.map(x => x.id));
+      valigia.push(c);
+      resto = resto.filter(x => x !== c);
+    }
+  }
+  await disegnaAltro();
+}
+
+async function disegnaAltro() {
+  const voci = { settimana: 'Settimana', mappa: 'Mappa', valigia: 'Valigia', stat: 'Statistiche' };
+  $('sotto-altro').replaceChildren(...Object.entries(voci).map(([k, v]) =>
+    bottone(v, () => { vista = k; return disegnaAltro(); }, vista === k)));
+  const nodi = [];
+  if (vista === 'settimana') {
+    nodi.push(bottone('Crea la settimana', settimana, true));
+    for (let n = 0; n < 7; n++) {
+      const g = new Date();
+      g.setDate(g.getDate() + n);
+      const look = dati.settimana[iso(g)];
+      const pezzi = Object.values(look ?? {}).map(capo).filter(Boolean);
+      if (!pezzi.length) continue;
+      const d = card(n === 0 ? 'Oggi' : g.toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric' }));
+      const fila = document.createElement('div');
+      fila.className = 'pezzi';
+      for (const c of pezzi) fila.append(await immagine(c.path));
+      d.append(fila, bottone('Indossa', () => mostraOutfit(Object.fromEntries(pezzi.map(c => [c.cat, c.id])))));
+      nodi.push(d);
+    }
+  } else if (vista === 'mappa') {
+    const accese = new Set(Object.values(scelti).map(capo).filter(Boolean).map(zona));
+    const mappa = document.createElement('div');
+    mappa.className = 'mappa';
+    for (const [k, v] of Object.entries(ZONE)) {
+      const quanti = capi.filter(c => zona(c) === k).length;
+      const b = bottone(`${accese.has(k) ? '📍 ' : ''}${v} (${quanti})`, () => { zonaVista = k; return disegnaAltro(); },
+                        zonaVista === k || accese.has(k));
+      if (!['ripiano1s', 'ripiano1d', 'asta', 'organizer'].includes(k)) b.className += ' largo';
+      mappa.append(b);
+    }
+    nodi.push(mappa);
+    if (zonaVista) nodi.push(titolo(ZONE[zonaVista]), await griglia(capi.filter(c => zona(c) === zonaVista), c => nome(c.cat)));
+  } else if (vista === 'valigia') {
+    const riga = document.createElement('div');
+    riga.className = 'riga';
+    riga.append('Quanti giorni?', ...[2, 3, 5, 7].map(n => bottone(String(n), () => fai(n), giorni === n)));
+    nodi.push(riga);
+    if (valigia.length) nodi.push(await griglia(valigia.map(c => capo(c.id)).filter(Boolean)),
+                                  vuoto(`Più intimo e calzini per ${giorni + 1} giorni`));
+  } else {
+    const volte = c => Object.values(dati.diario).filter(g => g.includes(c.id)).length;
+    const usati = capi.filter(volte).sort((a, b) => volte(b) - volte(a)), mai = capi.filter(c => !volte(c));
+    nodi.push(vuoto(`${capi.length} capi, ${Object.keys(dati.diario).length} giorni nel diario`),
+      titolo('I più indossati'), await griglia(usati.slice(0, 6), c => volte(c) === 1 ? '1 volta' : `${volte(c)} volte`),
+      titolo(`Mai indossati: ${mai.length}`), await griglia(mai));
+  }
+  $('altro').replaceChildren(...nodi);
+}
+
 async function disegna() {
   await disegnaCapi();
+  await disegnaAltro();
   const salvati = [];
   // gli outfit i cui capi sono stati tutti eliminati non si mostrano
   for (const o of outfit.filter(o => capi.some(c => o[c.cat] === c.id))) {
@@ -360,7 +576,6 @@ async function disegna() {
   $('salvati').replaceChildren(...(salvati.length ? salvati : [vuoto('Non hai ancora salvato outfit.')]));
 }
 
-const caso = lista => lista[Math.floor(Math.random() * lista.length)];
 
 // Strati: giacca, felpa e maglia sono posti separati; un vestito sta al posto di maglia e pantaloni
 function componi() {
@@ -374,7 +589,7 @@ function componi() {
     if (!lista.length) return;
     const altri = lista.filter(c => prima[c.cat] !== c.id);  // si cerca di non ripetere
     const scelta = altri.length ? altri : lista;
-    const c = caso(scelta.flatMap(x => x.preferito ? [x, x, x] : [x]));  // i preferiti escono di più
+    const c = pesca(scelta, Object.values(nuovi));
     nuovi[c.cat] = c.id;
   };
   if (!occupato('vestiti', 'sopra', 'pantaloni', 'gonne')) {
@@ -413,7 +628,7 @@ async function disegnaAnteprima() {
     nodi.push(d);
   }
   $('anteprima').replaceChildren(...nodi);
-  $('salva').hidden = !nodi.length;
+  $('salva').hidden = $('azioni').hidden = !nodi.length;
 }
 
 // Ridimensiona a 600 px su fondo bianco e converte in JPEG, come la pagina del Raspberry
@@ -529,9 +744,42 @@ $('cat').replaceChildren(...Object.keys(CATEGORIE).map(k => new Option(nome(k), 
 for (const b of $('barra').children) b.onclick = () => vai(b.dataset.s);
 $('file').onchange = () => aggiungi($('file'));
 $('scatta').onchange = () => aggiungi($('scatta'));
-$('genera').onclick = () => {
+async function genera() {
+  await preparaTinte();
   componi();
-  disegnaAnteprima().then(() => dì(Object.keys(scelti).length ? '' : 'Aggiungi prima qualche capo')).catch(e => dì(e.message));
+  await disegnaAnteprima();
+  dì(Object.keys(scelti).length ? '' : 'Nessun capo adatto: controlla l\'occasione o il lavaggio');
+}
+$('genera').onclick = () => genera().catch(e => dì(e.message));
+
+const vota = punto => cambiaDati('voti', voti => {
+  const ids = Object.values(scelti);
+  ids.forEach((a, i) => ids.slice(i + 1).forEach(b => voti[coppia(a, b)] = (voti[coppia(a, b)] || 0) + punto));
+});
+$('bello').onclick = () => vota(1).then(() => dì('Me lo ricordo')).catch(e => dì(e.message));
+$('brutto').onclick = () => vota(-1).then(genera).catch(e => dì(e.message));
+$('indosso').onclick = () => cambiaDati('diario', d => d[iso(new Date())] = Object.values(scelti))
+  .then(disegnaAltro).then(() => dì('Segnato nel diario')).catch(e => dì(e.message));
+$('dove').onclick = () => { vista = 'mappa'; zonaVista = ''; vai('altro'); disegnaAltro().catch(e => dì(e.message)); };
+
+// le stesse città dell'app Orologio sul Raspberry
+const CITTA = { Torino: [45.07, 7.69], Milano: [45.46, 9.19], Genova: [44.41, 8.93], Venezia: [45.44, 12.32],
+  Parma: [44.80, 10.33], Bologna: [44.49, 11.34], Firenze: [43.77, 11.26], Roma: [41.90, 12.50],
+  Napoli: [40.85, 14.27], Bari: [41.12, 16.87], Palermo: [38.12, 13.36], Cagliari: [39.22, 9.12] };
+$('citta').replaceChildren(...Object.keys(CITTA).map(c => new Option(c, c)));
+$('citta').value = localStorage.getItem('citta') || 'Parma';
+$('citta').onchange = () => localStorage.setItem('citta', $('citta').value);
+$('meteo').onclick = async () => {
+  try {
+    const [lat, lon] = CITTA[$('citta').value];
+    const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=apparent_temperature`);
+    if (!r.ok) throw new Error('Meteo non disponibile');
+    const gradi = Math.round((await r.json()).current.apparent_temperature);
+    $('confelpa').checked = gradi < 19;
+    $('congiacca').checked = gradi < 14;
+    await genera();
+    dì(`${$('citta').value}: percepiti ${gradi}°`);
+  } catch (e) { dì(e.message); }
 };
 $('salva').onclick = async () => {
   if (!Object.keys(scelti).length) return dì('Genera prima un outfit');
