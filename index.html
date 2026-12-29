@@ -42,6 +42,11 @@ button:disabled{opacity:.5}
 #anteprima img{grid-column:1;grid-row:1/span 2;width:96px}
 #anteprima small{grid-column:2;grid-row:1;font-size:1rem;color:var(--ink);font-weight:600;align-self:end;margin:0}
 #anteprima .card div{grid-column:2;grid-row:2;align-self:start}
+dialog{border:0;border-radius:18px;padding:18px;width:min(92vw,420px);color:var(--ink)}
+dialog::backdrop{background:#2d232899}
+dialog label{display:block;margin:10px 0}
+dialog select{width:100%;margin-top:4px;background:#fff}
+dialog .chip{display:inline-block;margin:0 4px 8px 0}
 .card.fisso{outline:3px solid var(--acc)}
 .pezzi{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;margin-bottom:6px}
 .vuoto{color:var(--grigio);text-align:center;padding:28px 12px;background:#fff;border-radius:16px;grid-column:1/-1}
@@ -128,6 +133,17 @@ nav button[aria-current=true]{color:var(--acc);font-weight:700;box-shadow:inset 
   <button data-s="aggiungi"><b>➕</b>Aggiungi</button>
 </nav>
 
+<dialog id="scheda">
+  <h2 id="scheda-titolo"></h2>
+  <label><input type="checkbox" id="preferito"> Preferito</label>
+  <label><input type="checkbox" id="sporco"> In lavaggio (non viene proposto)</label>
+  <label>Dove si trova<select id="zona"></select></label>
+  <label>Stagione<select id="stagione"><option>Tutte</option><option>Estate</option><option>Inverno</option></select></label>
+  <p>Occasioni (nessuna = tutte)</p>
+  <div id="contesti"></div>
+  <p><button id="scheda-salva" class="forte">Salva</button> <button id="scheda-chiudi">Annulla</button></p>
+</dialog>
+
 <script>
 // La chiave "publishable" è pensata per stare nelle pagine: i dati li proteggono le regole RLS.
 const URL_BASE = 'https://xafvueazvechpwtfewno.supabase.co';
@@ -150,6 +166,22 @@ const CATEGORIE = {
   accessori: ['Accessori', 'a belt, a scarf, a tie, glasses or a watch']
 };
 const nome = k => CATEGORIE[k]?.[0] ?? k;
+// le zone dell'armadio, come nella mappa del Raspberry
+const ZONE = {
+  asta: 'Asta delle giacche', organizer: 'Organizer appeso', ripiano1s: '1° ripiano a sinistra',
+  ripiano1d: '1° ripiano a destra', ripiano2: '2° ripiano', ripiano3: '3° ripiano (in basso)',
+  cassetto1: '1° cassetto', cassetto2: '2° cassetto', cassetto3: '3° cassetto', cassetto4: '4° cassetto',
+  letto: 'Sotto il letto', altrove: 'Altrove'
+};
+const ZONA_DI = { giacche: 'asta', vestiti: 'asta', sopra: 'ripiano3', felpe: 'ripiano2', maglioni: 'letto',
+                  pantaloni: 'ripiano1s', gonne: 'ripiano1s' };
+const zona = c => c.zona || ZONA_DI[c.cat] || 'altrove';
+const CONTESTI = ['Casa', 'Lavoro', 'Sport', 'Elegante'];
+// si propone solo ciò che è pulito e di stagione (estate: da aprile a settembre)
+function adatto(c) {
+  const mese = new Date().getMonth() + 1;
+  return !c.sporco && [undefined, 'Tutte', mese >= 4 && mese <= 9 ? 'Estate' : 'Inverno'].includes(c.stagione);
+}
 const $ = id => document.getElementById(id);
 let sessione = JSON.parse(localStorage.getItem('armadio') || 'null');
 let capi = [], outfit = [], scelti = {}, filtro = '';
@@ -243,8 +275,15 @@ async function disegnaCapi() {
     () => { filtro = k; return disegnaCapi(); }, filtro === k)));
   const nodi = [];
   for (const c of capi.filter(c => !filtro || c.cat === filtro)) {
-    const d = card(nome(c.cat));
-    d.append(await immagine(c.path), bottone('Elimina', async () => {
+    const note = [c.preferito && '★', ZONE[zona(c)], c.sporco && 'in lavaggio'].filter(Boolean).join(' · ');
+    const d = card(nome(c.cat) + ' — ' + note);
+    d.append(await immagine(c.path), bottone(c.sporco ? 'Pulito' : 'Da lavare', async () => {  // un tocco solo
+      await chiama('/rest/v1/armadio_capi?id=eq.' + c.id, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sporco: !c.sporco })
+      });
+      await carica();
+      dì(c.sporco ? 'Segnato pulito' : 'Segnato da lavare');
+    }, c.sporco), bottone('Modifica', () => apriScheda(c)), bottone('Elimina', async () => {
       if (!confirm('Eliminare questo capo?')) return;
       await chiama('/rest/v1/armadio_capi?id=eq.' + c.id, { method: 'DELETE' });
       await chiama('/storage/v1/object/armadio/' + c.path, { method: 'DELETE' });
@@ -255,6 +294,45 @@ async function disegnaCapi() {
   }
   $('capi').replaceChildren(...(nodi.length ? nodi : [vuoto('Ancora nessun capo: aggiungine uno dalla sezione Aggiungi.')]));
 }
+
+let inModifica;
+
+function apriScheda(c) {
+  inModifica = c.id;
+  $('scheda-titolo').textContent = nome(c.cat);
+  $('preferito').checked = c.preferito;
+  $('sporco').checked = c.sporco;
+  $('zona').value = zona(c);
+  $('stagione').value = c.stagione;
+  for (const i of $('contesti').querySelectorAll('input')) i.checked = c.contesti.includes(i.value);
+  $('scheda').showModal();
+}
+
+$('zona').replaceChildren(...Object.entries(ZONE).map(([k, v]) => new Option(v, k)));
+$('contesti').replaceChildren(...CONTESTI.map(n => {
+  const l = document.createElement('label'), i = document.createElement('input'), s = document.createElement('span');
+  l.className = 'chip';
+  i.type = 'checkbox';
+  i.value = n;
+  s.textContent = n;
+  l.append(i, s);
+  return l;
+}));
+$('scheda-chiudi').onclick = () => $('scheda').close();
+$('scheda-salva').onclick = async () => {
+  try {
+    await chiama('/rest/v1/armadio_capi?id=eq.' + inModifica, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        preferito: $('preferito').checked, sporco: $('sporco').checked, zona: $('zona').value,
+        stagione: $('stagione').value, contesti: [...$('contesti').querySelectorAll('input:checked')].map(i => i.value)
+      })
+    });
+    $('scheda').close();
+    await carica();
+    dì('Salvato: sul Raspberry arriva entro un minuto');
+  } catch (e) { $('scheda').close(); dì(e.message); }
+};
 
 async function disegna() {
   await disegnaCapi();
@@ -286,7 +364,7 @@ const caso = lista => lista[Math.floor(Math.random() * lista.length)];
 
 // Strati: giacca, felpa e maglia sono posti separati; un vestito sta al posto di maglia e pantaloni
 function componi() {
-  const di = (...cat) => capi.filter(c => cat.includes(c.cat));
+  const di = (...cat) => capi.filter(c => cat.includes(c.cat) && adatto(c));
   const prima = scelti, nuovi = {};
   const voluto = { giacche: $('congiacca').checked, felpe: $('confelpa').checked, maglioni: $('confelpa').checked,
                    borse: $('conaccessori').checked, cappelli: $('conaccessori').checked, accessori: $('conaccessori').checked };
@@ -295,7 +373,8 @@ function componi() {
   const metti = lista => {
     if (!lista.length) return;
     const altri = lista.filter(c => prima[c.cat] !== c.id);  // si cerca di non ripetere
-    const c = caso(altri.length ? altri : lista);
+    const scelta = altri.length ? altri : lista;
+    const c = caso(scelta.flatMap(x => x.preferito ? [x, x, x] : [x]));  // i preferiti escono di più
     nuovi[c.cat] = c.id;
   };
   if (!occupato('vestiti', 'sopra', 'pantaloni', 'gonne')) {
@@ -319,7 +398,7 @@ async function disegnaAnteprima() {
   for (const k of Object.keys(CATEGORIE)) {
     const c = capi.find(x => x.id === scelti[k]);
     if (!c) continue;
-    const d = card(nome(k));
+    const d = card(nome(k) + ' · ' + ZONE[zona(c)]);
     if (fissi.has(k)) d.classList.add('fisso');
     const tasti = document.createElement('div');
     d.append(await immagine(c.path), tasti);
