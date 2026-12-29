@@ -10,16 +10,23 @@
 body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--ink);font-size:clamp(15px,2.2vw,18px)}
 main{max-width:1100px;margin:auto;padding:16px}
 h1,h2{color:var(--acc)}
-input,select,button{font:inherit;padding:10px 14px;border-radius:10px;border:1px solid var(--soft)}
-button{background:var(--soft);color:var(--acc);border:0;cursor:pointer}
-button.forte{background:var(--acc);color:#fff}
+input,select,button,.tasto{font:inherit;padding:10px 14px;border-radius:10px;border:1px solid var(--soft)}
+button,.tasto{background:var(--soft);color:var(--acc);border:0;cursor:pointer;display:inline-block}
+.forte{background:var(--acc)!important;color:#fff!important}
+button:disabled{opacity:.5}
 .riga{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
 .griglia{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px}
-.card{background:#fff;border-radius:14px;padding:8px;text-align:center}
+.card{background:#fff;border-radius:14px;padding:8px;text-align:center;position:relative}
 .card img{width:100%;aspect-ratio:1;object-fit:contain}
+.card small{display:block;color:#8c8284;margin-bottom:6px}
+.card button{padding:8px 10px}
+.card.fisso{outline:3px solid var(--acc)}
 .pezzi{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+#revisione{background:#fff;border-radius:14px;padding:12px;margin:12px 0;text-align:center}
+#prova{max-width:100%;max-height:50vh;border:1px solid var(--soft);border-radius:10px}
+#revisione .riga{justify-content:center}
 [hidden]{display:none!important}
-#msg{min-height:1.4em;color:var(--acc)}
+#msg{min-height:1.4em;color:var(--acc);position:sticky;top:0;background:var(--bg);margin:0;padding:6px 0;z-index:1}
 </style>
 </head>
 <body>
@@ -35,19 +42,30 @@ button.forte{background:var(--acc);color:#fff}
 
 <div id="app" hidden>
   <div class="riga">
-    <select id="cat">
-      <option value="sopra">Sopra</option><option value="pantaloni">Pantaloni</option>
-      <option value="scarpe">Scarpe</option><option value="giacche">Giacca</option>
-    </select>
-    <input id="file" type="file" accept="image/*" multiple>
+    <label class="tasto forte">Scatta una foto<input id="scatta" type="file" accept="image/*" capture="environment" hidden></label>
+    <label class="tasto">Scegli foto<input id="file" type="file" accept="image/*" multiple hidden></label>
     <button id="esci">Esci</button>
+  </div>
+  <label><input id="auto" type="checkbox" checked> Togli lo sfondo e proponi la categoria</label>
+
+  <div id="revisione" hidden>
+    <img id="prova" alt="Anteprima della foto">
+    <div class="riga">
+      <label>Categoria <select id="cat"></select></label>
+      <label id="scelta-sfondo"><input id="senzasfondo" type="checkbox"> senza sfondo</label>
+    </div>
+    <div class="riga">
+      <button id="tieni" class="forte">Salva</button>
+      <button id="scarta">Scarta</button>
+    </div>
   </div>
 
   <h2>Outfit</h2>
   <div class="riga">
     <button id="genera" class="forte">Genera outfit</button>
     <label><input id="congiacca" type="checkbox"> con giacca</label>
-    <button id="salva">Salva</button>
+    <label><input id="conaccessori" type="checkbox"> con accessori</label>
+    <button id="salva">Salva outfit</button>
   </div>
   <div id="anteprima" class="griglia"></div>
 
@@ -55,6 +73,7 @@ button.forte{background:var(--acc);color:#fff}
   <div id="salvati" class="griglia"></div>
 
   <h2>Capi</h2>
+  <div id="filtri" class="riga"></div>
   <div id="capi" class="griglia"></div>
 </div>
 </main>
@@ -63,11 +82,27 @@ button.forte{background:var(--acc);color:#fff}
 // La chiave "publishable" è pensata per stare nelle pagine: i dati li proteggono le regole RLS.
 const URL_BASE = 'https://xafvueazvechpwtfewno.supabase.co';
 const CHIAVE = 'sb_publishable_QNIcDOmtHONd2qMl0AUN_Q_htQ_Hs-o';
-const CATEGORIE = ['sopra', 'pantaloni', 'scarpe', 'giacche'];
+// Librerie con versione fissata: girano nel telefono, le foto non vengono mandate a nessun servizio
+const LIB_SFONDO = 'https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.7.0/+esm';
+const LIB_MODELLI = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.5';
+// chiave: [nome, descrizione in inglese per il riconoscimento]
+const CATEGORIE = {
+  sopra: ['T-shirt e camicie', 'a t-shirt or a shirt'],
+  felpe: ['Felpe e maglioni', 'a hoodie or a sweater'],
+  pantaloni: ['Pantaloni', 'a pair of trousers or jeans'],
+  gonne: ['Gonne', 'a skirt'],
+  vestiti: ['Vestiti', 'a dress'],
+  giacche: ['Giacche', 'a jacket or a coat'],
+  scarpe: ['Scarpe', 'shoes'],
+  borse: ['Borse', 'a bag or a backpack'],
+  cappelli: ['Cappelli', 'a hat or a cap'],
+  accessori: ['Accessori', 'a belt, a scarf, a tie, glasses or a watch']
+};
+const nome = k => CATEGORIE[k]?.[0] ?? k;
 const $ = id => document.getElementById(id);
 let sessione = JSON.parse(localStorage.getItem('armadio') || 'null');
-let capi = [], outfit = [], scelti = {};
-const immagini = new Map();
+let capi = [], outfit = [], scelti = {}, filtro = '';
+const fissi = new Set(), immagini = new Map();
 
 function dì(testo) { $('msg').textContent = testo || ''; }
 
@@ -105,20 +140,26 @@ async function immagine(path) {
   }
   const img = new Image();
   img.src = immagini.get(path);
-  img.alt = path.split('/')[1];
+  img.alt = nome(path.split('/')[1]);
   return img;
 }
 
-function bottone(testo, azione) {
+function bottone(testo, azione, forte) {
   const b = document.createElement('button');
   b.textContent = testo;
-  b.onclick = () => azione().catch(e => dì(e.message));
+  if (forte) b.className = 'forte';
+  b.onclick = () => Promise.resolve(azione()).catch(e => dì(e.message));
   return b;
 }
 
-function card() {
+function card(etichetta) {
   const d = document.createElement('div');
   d.className = 'card';
+  if (etichetta) {
+    const s = document.createElement('small');
+    s.textContent = etichetta;
+    d.append(s);
+  }
   return d;
 }
 
@@ -128,29 +169,43 @@ async function carica() {
   await disegna();
 }
 
-async function disegna() {
+async function disegnaCapi() {
+  const presenti = Object.keys(CATEGORIE).filter(k => capi.some(c => c.cat === k));
+  if (!presenti.includes(filtro)) filtro = '';
+  $('filtri').replaceChildren(...['', ...presenti].map(k => bottone(
+    k ? `${nome(k)} (${capi.filter(c => c.cat === k).length})` : `Tutti (${capi.length})`,
+    () => { filtro = k; return disegnaCapi(); }, filtro === k)));
   const nodi = [];
-  for (const c of capi) {
-    const d = card();
+  for (const c of capi.filter(c => !filtro || c.cat === filtro)) {
+    const d = card(nome(c.cat));
     d.append(await immagine(c.path), bottone('Elimina', async () => {
       if (!confirm('Eliminare questo capo?')) return;
       await chiama('/rest/v1/armadio_capi?id=eq.' + c.id, { method: 'DELETE' });
       await chiama('/storage/v1/object/armadio/' + c.path, { method: 'DELETE' });
+      for (const k in scelti) if (scelti[k] === c.id) delete scelti[k];
       await carica();
     }));
     nodi.push(d);
   }
   $('capi').replaceChildren(...nodi);
+}
 
+async function disegna() {
+  await disegnaCapi();
   const salvati = [];
   for (const o of outfit) {
     const d = card(), pezzi = document.createElement('div');
     pezzi.className = 'pezzi';
-    for (const k of CATEGORIE) {
+    for (const k of Object.keys(CATEGORIE)) {
       const c = capi.find(x => x.id === o[k]);
       if (c) pezzi.append(await immagine(c.path));
     }
-    d.append(pezzi, bottone('Togli', async () => {
+    d.append(pezzi, bottone('Indossa', () => {
+      scelti = {};
+      fissi.clear();
+      for (const k of Object.keys(CATEGORIE)) if (o[k]) scelti[k] = o[k];
+      return disegnaAnteprima().then(() => $('anteprima').scrollIntoView({ block: 'center' }));
+    }), ' ', bottone('Togli', async () => {
       await chiama('/rest/v1/armadio_outfit?id=eq.' + o.id, { method: 'DELETE' });
       await carica();
     }));
@@ -159,30 +214,62 @@ async function disegna() {
   $('salvati').replaceChildren(...salvati);
 }
 
-async function genera() {
-  scelti = {};
+const caso = lista => lista[Math.floor(Math.random() * lista.length)];
+
+// Ogni "posto" dell'outfit può essere riempito da più categorie; un vestito vale sopra e sotto
+function componi() {
+  const di = (...cat) => capi.filter(c => cat.includes(c.cat));
+  const prima = scelti, nuovi = {};
+  for (const k of fissi) if (prima[k]) nuovi[k] = prima[k];
+  const occupato = (...cat) => cat.some(k => nuovi[k]);
+  const metti = lista => {
+    if (!lista.length) return;
+    const altri = lista.filter(c => prima[c.cat] !== c.id);  // si cerca di non ripetere
+    const c = caso(altri.length ? altri : lista);
+    nuovi[c.cat] = c.id;
+  };
+  if (!occupato('vestiti', 'sopra', 'felpe', 'pantaloni', 'gonne')) {
+    const sopra = di('sopra', 'felpe'), sotto = di('pantaloni', 'gonne'), vestiti = di('vestiti');
+    const combinazioni = Math.min(sopra.length, sotto.length);
+    if (vestiti.length && Math.random() * (vestiti.length + combinazioni) < vestiti.length) metti(vestiti);
+    else { metti(sopra); metti(sotto); }
+  } else if (!occupato('vestiti')) {
+    if (!occupato('sopra', 'felpe')) metti(di('sopra', 'felpe'));
+    if (!occupato('pantaloni', 'gonne')) metti(di('pantaloni', 'gonne'));
+  }
+  const altri = ['scarpe', ...($('congiacca').checked ? ['giacche'] : []),
+                 ...($('conaccessori').checked ? ['borse', 'cappelli', 'accessori'] : [])];
+  for (const k of altri) if (!occupato(k)) metti(di(k));
+  scelti = nuovi;
+}
+
+async function disegnaAnteprima() {
   const nodi = [];
-  for (const k of CATEGORIE) {
-    if (k === 'giacche' && !$('congiacca').checked) continue;
-    const lista = capi.filter(c => c.cat === k);
-    if (!lista.length) continue;
-    const c = lista[Math.floor(Math.random() * lista.length)];
-    scelti[k] = c.id;
-    const d = card();
-    d.append(await immagine(c.path));
+  for (const k of Object.keys(CATEGORIE)) {
+    const c = capi.find(x => x.id === scelti[k]);
+    if (!c) continue;
+    const d = card(nome(k));
+    if (fissi.has(k)) d.classList.add('fisso');
+    d.append(await immagine(c.path), bottone(fissi.has(k) ? 'Sblocca' : 'Tieni fisso', () => {
+      if (!fissi.delete(k)) fissi.add(k);
+      return disegnaAnteprima();
+    }), ' ', bottone('Cambia', () => {
+      const lista = capi.filter(x => x.cat === k);
+      scelti[k] = lista[(lista.findIndex(x => x.id === scelti[k]) + 1) % lista.length].id;
+      return disegnaAnteprima();
+    }));
     nodi.push(d);
   }
   $('anteprima').replaceChildren(...nodi);
-  dì(nodi.length ? '' : 'Carica prima qualche foto');
 }
 
-// Ridimensiona a 600 px e converte in JPEG, come la pagina del Raspberry
+// Ridimensiona a 600 px su fondo bianco e converte in JPEG, come la pagina del Raspberry
 async function riduci(file) {
   const b = await createImageBitmap(file, { imageOrientation: 'from-image' });
   const k = Math.min(1, 600 / Math.max(b.width, b.height));
   const t = document.createElement('canvas');
-  t.width = b.width * k;
-  t.height = b.height * k;
+  t.width = Math.round(b.width * k);
+  t.height = Math.round(b.height * k);
   const x = t.getContext('2d');
   x.fillStyle = '#fff';
   x.fillRect(0, 0, t.width, t.height);
@@ -190,33 +277,108 @@ async function riduci(file) {
   return new Promise(ok => t.toBlob(ok, 'image/jpeg', .85));
 }
 
-$('file').onchange = async () => {
-  const files = [...$('file').files], cat = $('cat').value;
-  const utente = JSON.parse(atob(sessione.access.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub;
-  let fatte = 0;
-  for (const file of files) {
-    try {
-      const path = `${utente}/${cat}/${crypto.randomUUID()}.jpg`;
-      await chiama('/storage/v1/object/armadio/' + path, {
-        method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: await riduci(file)
-      });
-      try {
-        await chiama('/rest/v1/armadio_capi', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cat, path })
-        });
-      } catch (e) {  // senza la riga la foto resterebbe orfana
-        await chiama('/storage/v1/object/armadio/' + path, { method: 'DELETE' });
-        throw e;
-      }
-      fatte++;
-    } catch (e) { console.error(e); }
-    dì(`${fatte} di ${files.length} caricate`);
-  }
-  $('file').value = '';
-  await carica().catch(e => dì(e.message));
-};
+async function togliSfondo(jpeg) {
+  const { removeBackground } = await import(LIB_SFONDO);
+  const png = await removeBackground(jpeg, {
+    model: 'isnet_quint8',
+    progress: (chiave, fatto, totale) => {
+      if (chiave.startsWith('fetch')) dì(`Scarico il modello per lo sfondo: ${Math.round(100 * fatto / totale)}%`);
+    }
+  });
+  return riduci(png);
+}
 
-$('genera').onclick = () => genera().catch(e => dì(e.message));
+let riconoscitore;
+async function riconosci(foto) {
+  riconoscitore ??= import(LIB_MODELLI).then(({ pipeline }) =>
+    pipeline('zero-shot-image-classification', 'Xenova/clip-vit-base-patch32', {
+      dtype: 'q8',
+      progress_callback: p => { if (p.status === 'progress') dì(`Scarico il modello per le categorie: ${Math.round(p.progress)}%`); }
+    })).catch(e => { riconoscitore = undefined; throw e; });
+  const url = URL.createObjectURL(foto);
+  try {
+    const esito = await (await riconoscitore)(url, Object.values(CATEGORIE).map(c => c[1]));
+    return Object.keys(CATEGORIE).find(k => CATEGORIE[k][1] === esito[0].label);
+  } finally { URL.revokeObjectURL(url); }
+}
+
+async function salvaFoto(foto, cat) {
+  const utente = JSON.parse(atob(sessione.access.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub;
+  const path = `${utente}/${cat}/${crypto.randomUUID()}.jpg`;
+  await chiama('/storage/v1/object/armadio/' + path, {
+    method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: foto
+  });
+  try {
+    await chiama('/rest/v1/armadio_capi', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cat, path })
+    });
+  } catch (e) {  // senza la riga la foto resterebbe orfana
+    await chiama('/storage/v1/object/armadio/' + path, { method: 'DELETE' });
+    throw e;
+  }
+}
+
+// Mostra la foto e aspetta la scelta: restituisce { foto, cat } oppure null se scartata
+function controlla(originale, ritagliata, proposta) {
+  const mostra = () => {
+    URL.revokeObjectURL($('prova').src);
+    $('prova').src = URL.createObjectURL(ritagliata && $('senzasfondo').checked ? ritagliata : originale);
+  };
+  $('scelta-sfondo').hidden = !ritagliata;
+  $('senzasfondo').checked = !!ritagliata;
+  $('senzasfondo').onchange = mostra;
+  if (proposta) $('cat').value = proposta;
+  mostra();
+  $('revisione').hidden = false;
+  $('revisione').scrollIntoView({ block: 'nearest' });
+  return new Promise(ok => {
+    const fine = tieni => {
+      $('revisione').hidden = true;
+      ok(tieni ? { foto: ritagliata && $('senzasfondo').checked ? ritagliata : originale, cat: $('cat').value } : null);
+    };
+    $('tieni').onclick = () => fine(true);
+    $('scarta').onclick = () => fine(false);
+  });
+}
+
+async function aggiungi(input) {
+  const files = [...input.files];
+  input.value = '';
+  if (!files.length) return;
+  $('file').disabled = $('scatta').disabled = true;
+  let fatte = 0;
+  const problemi = new Set();
+  for (const [i, file] of files.entries()) {
+    try {
+      dì(`Preparo la foto ${i + 1} di ${files.length}...`);
+      const originale = await riduci(file);
+      let ritagliata = null, proposta = null;
+      if ($('auto').checked) {
+        try { ritagliata = await togliSfondo(originale); }
+        catch (e) { console.error(e); problemi.add('sfondo non tolto'); }
+        try { dì('Riconosco il capo...'); proposta = await riconosci(ritagliata || originale); }
+        catch (e) { console.error(e); problemi.add('categoria da scegliere a mano'); }
+      }
+      dì(problemi.size ? `Attenzione: ${[...problemi].join(', ')}` : 'Controlla la categoria e salva');
+      const scelta = await controlla(originale, ritagliata, proposta);
+      if (!scelta) continue;
+      dì('Salvo...');
+      await salvaFoto(scelta.foto, scelta.cat);
+      fatte++;
+    } catch (e) { console.error(e); problemi.add(e.message); }
+  }
+  $('file').disabled = $('scatta').disabled = false;
+  await carica().catch(e => problemi.add(e.message));
+  dì(`${fatte} di ${files.length} salvate` + (problemi.size ? ` (${[...problemi].join(', ')})` : ''));
+}
+
+$('cat').replaceChildren(...Object.keys(CATEGORIE).map(k => new Option(nome(k), k)));
+$('file').onchange = () => aggiungi($('file'));
+$('scatta').onchange = () => aggiungi($('scatta'));
+$('genera').onclick = () => {
+  componi();
+  disegnaAnteprima().then(() => dì(Object.keys(scelti).length ? '' : 'Carica prima qualche foto')).catch(e => dì(e.message));
+};
 $('salva').onclick = async () => {
   if (!Object.keys(scelti).length) return dì('Genera prima un outfit');
   try {
