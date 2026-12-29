@@ -138,7 +138,8 @@ const LIB_MODELLI = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.
 // chiave: [nome, descrizione in inglese per il riconoscimento]
 const CATEGORIE = {
   giacche: ['Giacche', 'a jacket or a coat'],
-  felpe: ['Felpe e maglioni', 'a hoodie or a sweater'],
+  felpe: ['Felpe', 'a hoodie or a sweatshirt'],
+  maglioni: ['Maglioni', 'a knitted sweater'],
   sopra: ['Magliette e camicie', 'a t-shirt or a shirt'],
   vestiti: ['Vestiti', 'a dress'],
   pantaloni: ['Pantaloni', 'a pair of trousers or jeans'],
@@ -287,7 +288,7 @@ const caso = lista => lista[Math.floor(Math.random() * lista.length)];
 function componi() {
   const di = (...cat) => capi.filter(c => cat.includes(c.cat));
   const prima = scelti, nuovi = {};
-  const voluto = { giacche: $('congiacca').checked, felpe: $('confelpa').checked,
+  const voluto = { giacche: $('congiacca').checked, felpe: $('confelpa').checked, maglioni: $('confelpa').checked,
                    borse: $('conaccessori').checked, cappelli: $('conaccessori').checked, accessori: $('conaccessori').checked };
   for (const k of fissi) if (prima[k] && voluto[k] !== false) nuovi[k] = prima[k];
   const occupato = (...cat) => cat.some(k => nuovi[k]);
@@ -307,7 +308,9 @@ function componi() {
     if (!occupato('pantaloni', 'gonne')) metti(di('pantaloni', 'gonne'));
   }
   if (!occupato('scarpe')) metti(di('scarpe'));
-  for (const k in voluto) if (voluto[k] && !occupato(k)) metti(di(k));
+  // felpa e maglione sono lo stesso strato: se ne sceglie uno
+  if (voluto.felpe && !occupato('felpe', 'maglioni')) metti(di('felpe', 'maglioni'));
+  for (const k in voluto) if (k !== 'felpe' && k !== 'maglioni' && voluto[k] && !occupato(k)) metti(di(k));
   scelti = nuovi;
 }
 
