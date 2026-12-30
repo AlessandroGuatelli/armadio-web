@@ -177,6 +177,8 @@ nav button[aria-current=true]{color:var(--acc);font-weight:700;box-shadow:inset 
   <p id="p-stato"></p>
   <button id="p-acqua">💧 Annaffiata</button>
   <label class="tasto">📷 Aggiungi foto<input id="p-foto" type="file" accept="image/*" hidden></label>
+  <p><button id="p-cerca">🔎 Che pianta è?</button></p>
+  <div id="p-proposte" class="riga"></div>
   <div id="p-storia" class="griglia"></div>
   <p><button id="p-salva" class="forte">Salva</button> <button id="p-chiudi">Chiudi</button> <button id="p-elimina">Elimina pianta</button></p>
 </dialog>
@@ -613,6 +615,36 @@ async function analizza(foto) {
            verde: Math.round(100 * foglie / totale), luce: Math.round(100 * luce / totale) };
 }
 
+// nome, descrizione per il modello, ogni quanti giorni in media si annaffia
+const SPECIE = [
+  ['Basilico', 'basil', 2], ['Rosmarino', 'rosemary', 7], ['Menta', 'mint', 3], ['Salvia', 'sage', 6], ['Prezzemolo', 'parsley', 3],
+  ['Pothos', 'golden pothos', 7], ['Filodendro', 'philodendron', 7], ['Monstera', 'monstera deliciosa', 8], ['Ficus benjamina', 'weeping fig', 7],
+  ['Ficus elastica', 'rubber plant', 9], ['Sansevieria', 'snake plant', 18], ['Zamioculcas', 'ZZ plant', 18], ['Aloe', 'aloe vera', 15],
+  ['Cactus', 'cactus', 21], ['Succulenta', 'echeveria succulent', 14], ['Orchidea', 'phalaenopsis orchid', 9], ['Spatifillo', 'peace lily', 5],
+  ['Falangio', 'spider plant', 6], ['Dracena', 'dracaena', 10], ['Yucca', 'yucca', 14], ['Felce', 'fern', 3], ['Calathea', 'calathea', 5],
+  ['Anthurium', 'anthurium', 6], ['Edera', 'ivy', 6], ['Geranio', 'geranium', 4], ['Lavanda', 'lavender', 8], ['Pomodoro', 'tomato plant', 2],
+  ['Peperoncino', 'chili pepper plant', 3], ['Limone', 'lemon tree', 5], ['Olivo', 'olive tree', 10], ['Ortensia', 'hydrangea', 3],
+  ['Ciclamino', 'cyclamen', 4], ['Stella di Natale', 'poinsettia', 5], ['Kalanchoe', 'kalanchoe', 10]
+];
+
+async function chePianta() {
+  const p = dati.piante[piantaAperta], ultima = p.foto.at(-1);
+  const scrivi = x => $('p-proposte').replaceChildren(x);
+  if (!ultima) return scrivi('Prima aggiungi una foto.');
+  scrivi('Guardo la foto... la prima volta scarica il modello e può volerci qualche minuto.');
+  const foto = await (await chiama('/storage/v1/object/authenticated/armadio/' + percorsoFoto(ultima.id))).blob();
+  const etichette = SPECIE.map(s => `a photo of a ${s[1]}`);
+  const esito = await classifica(foto, etichette);
+  $('p-proposte').replaceChildren('Potrebbe essere:', ...esito.slice(0, 3).map(e => {
+    const [nomeSpecie, , giorni] = SPECIE[etichette.indexOf(e.label)];
+    return bottone(`${nomeSpecie} ${Math.round(e.score * 100)}%`, () => {
+      $('p-nome').value = nomeSpecie;
+      $('p-ogni').value = giorni;
+      scrivi(`${nomeSpecie}, acqua ogni ${giorni} giorni circa. Premi Salva per tenerlo.`);
+    });
+  }));
+}
+
 const cambiaPianta = (id, fn) => cambiaDati('piante', tutte => { if (tutte[id]) fn(tutte[id]); });
 
 async function disegnaPiante() {
@@ -631,6 +663,7 @@ async function disegnaPiante() {
 }
 
 async function apriPianta(id) {
+  if (id !== piantaAperta || !$('pianta').open) $('p-proposte').replaceChildren();
   piantaAperta = id;
   const p = dati.piante[id];
   $('p-nome').value = p.nome;
@@ -659,6 +692,7 @@ $('nuova-pianta').onclick = nellaPianta(async () => {
   await disegnaPiante();
   await apriPianta(id);
 });
+$('p-cerca').onclick = nellaPianta(chePianta);
 $('p-chiudi').onclick = () => $('pianta').close();
 $('p-salva').onclick = nellaPianta(async () => {
   await cambiaPianta(piantaAperta, p => {
@@ -820,17 +854,21 @@ async function togliSfondo(jpeg) {
 }
 
 let riconoscitore;
-async function riconosci(foto) {
+async function classifica(foto, etichette) {
   riconoscitore ??= import(LIB_MODELLI).then(({ pipeline }) =>
     pipeline('zero-shot-image-classification', 'Xenova/clip-vit-base-patch32', {
       dtype: 'q8',
-      progress_callback: p => { if (p.status === 'progress') dì(`Scarico il modello per le categorie: ${Math.round(p.progress)}%`); }
+      progress_callback: p => { if (p.status === 'progress') dì(`Scarico il modello di riconoscimento: ${Math.round(p.progress)}%`); }
     })).catch(e => { riconoscitore = undefined; throw e; });
   const url = URL.createObjectURL(foto);
   try {
-    const esito = await (await riconoscitore)(url, Object.values(CATEGORIE).map(c => c[1]));
-    return Object.keys(CATEGORIE).find(k => CATEGORIE[k][1] === esito[0].label);
+    return await (await riconoscitore)(url, etichette);
   } finally { URL.revokeObjectURL(url); }
+}
+
+async function riconosci(foto) {
+  const esito = await classifica(foto, Object.values(CATEGORIE).map(c => c[1]));
+  return Object.keys(CATEGORIE).find(k => CATEGORIE[k][1] === esito[0].label);
 }
 
 async function salvaFoto(foto, cat) {
