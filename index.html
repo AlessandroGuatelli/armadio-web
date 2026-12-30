@@ -126,6 +126,13 @@ nav button[aria-current=true]{color:var(--acc);font-weight:700;box-shadow:inset 
     <div id="altro"></div>
   </section>
 
+  <section id="s-piante" hidden>
+    <h2>Le mie piante</h2>
+    <p class="aiuto">Foto sempre dalla stessa posizione, su sfondo chiaro. Il giallo è stimato dal colore.</p>
+    <button id="nuova-pianta" class="forte grande">+ Nuova pianta</button>
+    <div id="piante" class="griglia"></div>
+  </section>
+
   <section id="s-aggiungi" hidden>
     <h2>Aggiungi un capo</h2>
     <p class="aiuto">Un capo alla volta, ben steso, su uno sfondo di colore diverso.</p>
@@ -152,8 +159,19 @@ nav button[aria-current=true]{color:var(--acc);font-weight:700;box-shadow:inset 
   <button data-s="capi"><b>👕</b>Capi</button>
   <button data-s="salvati"><b>❤️</b>Salvati</button>
   <button data-s="altro"><b>🗺️</b>Altro</button>
+  <button data-s="piante"><b>🪴</b>Piante</button>
   <button data-s="aggiungi"><b>➕</b>Aggiungi</button>
 </nav>
+
+<dialog id="pianta">
+  <label>Nome <input id="p-nome" maxlength="40"></label>
+  <label>Acqua ogni <input id="p-ogni" type="number" min="1" max="60"> giorni</label>
+  <p id="p-stato"></p>
+  <button id="p-acqua">💧 Annaffiata</button>
+  <label class="tasto">📷 Aggiungi foto<input id="p-foto" type="file" accept="image/*" hidden></label>
+  <div id="p-storia" class="griglia"></div>
+  <p><button id="p-salva" class="forte">Salva</button> <button id="p-chiudi">Chiudi</button> <button id="p-elimina">Elimina pianta</button></p>
+</dialog>
 
 <dialog id="scheda">
   <h2 id="scheda-titolo"></h2>
@@ -207,7 +225,7 @@ function adatto(c) {
 }
 
 // diario, settimana e voti: gli stessi del Raspberry
-let dati = { diario: {}, settimana: {}, voti: {} };
+let dati = { diario: {}, settimana: {}, voti: {}, piante: {} };
 const POSTI = { giacche: ['giacche'], felpe: ['felpe', 'maglioni'], sopra: ['sopra', 'vestiti'],
                 pantaloni: ['pantaloni', 'gonne'], scarpe: ['scarpe'] };
 const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -216,7 +234,7 @@ const capo = id => capi.find(c => c.id === id);
 
 async function leggiDati() {
   const righe = await (await chiama('/rest/v1/armadio_dati?select=chiave,dati')).json();
-  dati = { diario: {}, settimana: {}, voti: {} };
+  dati = { diario: {}, settimana: {}, voti: {}, piante: {} };
   for (const r of righe) dati[r.chiave] = r.dati;
 }
 
@@ -549,7 +567,129 @@ async function disegnaAltro() {
   $('altro').replaceChildren(...nodi);
 }
 
+// --- piante ---
+let piantaAperta;
+const idUtente = () => JSON.parse(atob(sessione.access.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub;
+const percorsoFoto = id => `${idUtente()}/piante/${id}.jpg`;
+
+function acqua(p) {
+  if (!p.annaffiata) return [true, 'Da annaffiare'];
+  const mancano = (p.ogni || 7) - Math.round((new Date(iso(new Date())) - new Date(p.annaffiata)) / 864e5);
+  return mancano <= 0 ? [true, 'Da annaffiare'] : [false, mancano === 1 ? 'Acqua domani' : `Acqua tra ${mancano} giorni`];
+}
+
+function avviso(p) {
+  const [prima, ultima] = [p.foto.at(-2), p.foto.at(-1)];
+  if (ultima?.luce < 25) return 'Foto scura: confronto poco affidabile';
+  return prima?.giallo != null && ultima?.giallo != null && ultima.giallo - prima.giallo >= 8 ? 'Più giallo di prima' : '';
+}
+
+// stesso calcolo del Raspberry: quota di giallo tra le foglie, verde nell'inquadratura, luce
+async function analizza(foto) {
+  const tela = document.createElement('canvas'), x = tela.getContext('2d');
+  tela.width = tela.height = 64;
+  x.drawImage(await createImageBitmap(foto), 0, 0, 64, 64);
+  const d = x.getImageData(6, 6, 52, 52).data, totale = d.length / 4;
+  let verdi = 0, gialli = 0, luce = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i] / 255, g = d[i + 1] / 255, b = d[i + 2] / 255;
+    const max = Math.max(r, g, b), delta = max - Math.min(r, g, b);
+    luce += max;
+    if (!max || delta / max < .25 || max < .12 || !delta) continue;
+    const h = 60 * (max === r ? ((g - b) / delta + 6) % 6 : max === g ? (b - r) / delta + 2 : (r - g) / delta + 4);
+    if (h >= 65 && h <= 170) verdi++;
+    else if (h >= 35 && h < 65) gialli++;
+  }
+  const foglie = verdi + gialli;
+  return { giallo: foglie > totale * .03 ? Math.round(100 * gialli / foglie) : null,
+           verde: Math.round(100 * foglie / totale), luce: Math.round(100 * luce / totale) };
+}
+
+const cambiaPianta = (id, fn) => cambiaDati('piante', tutte => { if (tutte[id]) fn(tutte[id]); });
+
+async function disegnaPiante() {
+  const nodi = [];
+  const voci = Object.entries(dati.piante).sort(([, a], [, b]) => acqua(b)[0] - acqua(a)[0] || a.nome.localeCompare(b.nome));
+  for (const [id, p] of voci) {
+    const d = card([p.nome, acqua(p)[1], avviso(p)].filter(Boolean).join(' · '));
+    if (p.foto.length) d.append(await immagine(percorsoFoto(p.foto.at(-1).id)).catch(() => vuoto('foto in arrivo')));
+    d.append(bottone('Apri', () => apriPianta(id)), bottone('💧 Annaffiata', async () => {
+      await cambiaPianta(id, x => x.annaffiata = iso(new Date()));
+      await disegnaPiante();
+    }, p.annaffiata === iso(new Date())));
+    nodi.push(d);
+  }
+  $('piante').replaceChildren(...(nodi.length ? nodi : [vuoto('Ancora nessuna pianta.')]));
+}
+
+async function apriPianta(id) {
+  piantaAperta = id;
+  const p = dati.piante[id];
+  $('p-nome').value = p.nome;
+  $('p-ogni').value = p.ogni || 7;
+  $('p-stato').textContent = [acqua(p)[1], avviso(p)].filter(Boolean).join(' · ');
+  const nodi = [];
+  for (const f of [...p.foto].reverse()) {
+    const d = card(new Date(f.quando).toLocaleDateString('it-IT') + (f.giallo == null ? '' : ` · giallo ${f.giallo}%`));
+    d.append(await immagine(percorsoFoto(f.id)).catch(() => vuoto('foto in arrivo')));
+    nodi.push(d);
+  }
+  $('p-storia').replaceChildren(...nodi);
+  if (!$('pianta').open) $('pianta').showModal();
+}
+
+// ogni azione della finestra: in caso di errore si chiude e lo si dice
+const nellaPianta = fn => async () => {
+  try { await fn(); } catch (e) { $('pianta').close(); dì(e.message); }
+};
+
+$('nuova-pianta').onclick = nellaPianta(async () => {
+  const nome = prompt('Come si chiama la pianta?')?.trim().slice(0, 40);
+  if (!nome) return;
+  const id = crypto.randomUUID();
+  await cambiaDati('piante', t => t[id] = { nome, ogni: 7, annaffiata: null, foto: [] });
+  await disegnaPiante();
+  await apriPianta(id);
+});
+$('p-chiudi').onclick = () => $('pianta').close();
+$('p-salva').onclick = nellaPianta(async () => {
+  await cambiaPianta(piantaAperta, p => {
+    p.nome = $('p-nome').value.trim() || p.nome;
+    p.ogni = Math.max(1, Math.min(60, Math.round($('p-ogni').value) || 7));
+  });
+  $('pianta').close();
+  await disegnaPiante();
+});
+$('p-acqua').onclick = nellaPianta(async () => {
+  await cambiaPianta(piantaAperta, p => p.annaffiata = iso(new Date()));
+  await disegnaPiante();
+  await apriPianta(piantaAperta);
+});
+$('p-foto').onchange = nellaPianta(async () => {
+  const file = $('p-foto').files[0];
+  if (!file) return;
+  $('p-stato').textContent = 'Carico la foto...';
+  const foto = await riduci(file), id = crypto.randomUUID(), misure = await analizza(foto);
+  await chiama('/storage/v1/object/armadio/' + percorsoFoto(id), {
+    method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: foto
+  });
+  const quando = new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 19);  // ora locale
+  await cambiaPianta(piantaAperta, p => p.foto = [...p.foto, { id, quando, ...misure }].slice(-30));
+  $('p-foto').value = '';
+  await disegnaPiante();
+  await apriPianta(piantaAperta);
+});
+$('p-elimina').onclick = nellaPianta(async () => {
+  if (!confirm('Eliminare questa pianta e le sue foto?')) return;
+  const foto = dati.piante[piantaAperta].foto;
+  await cambiaDati('piante', t => delete t[piantaAperta]);
+  for (const f of foto) await chiama('/storage/v1/object/armadio/' + percorsoFoto(f.id), { method: 'DELETE' }).catch(() => {});
+  $('pianta').close();
+  await disegnaPiante();
+});
+
 async function disegna() {
+  await disegnaPiante();
   await disegnaCapi();
   await disegnaAltro();
   const salvati = [];
