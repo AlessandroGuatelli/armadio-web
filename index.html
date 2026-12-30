@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Il mio armadio</title>
+<title>Il mio Raspberry</title>
 <meta name="theme-color" content="#7d283c">
 <link rel="icon" href="icona-192.png">
 <link rel="apple-touch-icon" href="icona-180.png">
@@ -51,6 +51,9 @@ dialog .chip{display:inline-block;margin:0 4px 8px 0}
 .mappa button{min-height:52px}
 .mappa .largo{grid-column:1/-1}
 .pezzi img{cursor:pointer}
+#s-menu button{display:flex;align-items:center;gap:16px;width:100%;margin:12px 0;padding:22px 18px;
+  font-size:1.25rem;font-weight:600;text-align:left}
+#s-menu b{font-size:2rem}
 .card.fisso{outline:3px solid var(--acc)}
 .pezzi{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;margin-bottom:6px}
 .vuoto{color:var(--grigio);text-align:center;padding:28px 12px;background:#fff;border-radius:16px;grid-column:1/-1}
@@ -70,7 +73,8 @@ nav button[aria-current=true]{color:var(--acc);font-weight:700;box-shadow:inset 
 <body>
 <header>
   <img src="icona-192.png" alt="">
-  <h1>Il mio armadio</h1>
+  <button id="indietro" hidden>‹ Menu</button>
+  <h1 id="titolo">Il mio Raspberry</h1>
   <button id="esci" hidden>Esci</button>
 </header>
 <main>
@@ -83,7 +87,13 @@ nav button[aria-current=true]{color:var(--acc);font-weight:700;box-shadow:inset 
 </form>
 
 <div id="app" hidden>
-  <section id="s-outfit">
+  <section id="s-menu">
+    <h2>Cosa vuoi aprire?</h2>
+    <button data-app="armadio"><b>👗</b>Il mio armadio</button>
+    <button data-app="piante"><b>🪴</b>Le mie piante</button>
+  </section>
+
+  <section id="s-outfit" hidden>
     <h2>Cosa mi metto?</h2>
     <p class="aiuto">Scegli gli strati, poi premi il tasto.</p>
     <div class="riga">
@@ -127,7 +137,6 @@ nav button[aria-current=true]{color:var(--acc);font-weight:700;box-shadow:inset 
   </section>
 
   <section id="s-piante" hidden>
-    <h2>Le mie piante</h2>
     <p class="aiuto">Foto sempre dalla stessa posizione, su sfondo chiaro. Il giallo è stimato dal colore.</p>
     <button id="nuova-pianta" class="forte grande">+ Nuova pianta</button>
     <div id="piante" class="griglia"></div>
@@ -159,7 +168,6 @@ nav button[aria-current=true]{color:var(--acc);font-weight:700;box-shadow:inset 
   <button data-s="capi"><b>👕</b>Capi</button>
   <button data-s="salvati"><b>❤️</b>Salvati</button>
   <button data-s="altro"><b>🗺️</b>Altro</button>
-  <button data-s="piante"><b>🪴</b>Piante</button>
   <button data-s="aggiungi"><b>➕</b>Aggiungi</button>
 </nav>
 
@@ -688,6 +696,21 @@ $('p-elimina').onclick = nellaPianta(async () => {
   await disegnaPiante();
 });
 
+// le stesse app del Menu del Raspberry; l'indirizzo (#armadio, #piante) fa funzionare il tasto indietro
+const APP = { armadio: 'Il mio armadio', piante: 'Le mie piante' };
+
+function apri() {
+  const app = APP[location.hash.slice(1)] ? location.hash.slice(1) : '';
+  for (const d of document.querySelectorAll('dialog')) d.close();
+  $('titolo').textContent = document.title = APP[app] ?? 'Il mio Raspberry';
+  $('indietro').hidden = !app;
+  $('barra').hidden = app !== 'armadio';
+  dì('');
+  for (const s of $('app').children) s.hidden = s.id !== 's-' + (app || 'menu');
+  if (app === 'armadio') return vai('outfit');
+  scrollTo(0, 0);
+}
+
 async function disegna() {
   await disegnaPiante();
   await disegnaCapi();
@@ -882,6 +905,9 @@ async function aggiungi(input) {
 
 $('cat').replaceChildren(...Object.keys(CATEGORIE).map(k => new Option(nome(k), k)));
 for (const b of $('barra').children) b.onclick = () => vai(b.dataset.s);
+for (const b of $('s-menu').querySelectorAll('button')) b.onclick = () => location.hash = b.dataset.app;
+$('indietro').onclick = () => location.hash = '';
+addEventListener('hashchange', () => sessione && apri());
 $('file').onchange = () => aggiungi($('file'));
 $('scatta').onchange = () => aggiungi($('scatta'));
 async function genera() {
@@ -935,8 +961,9 @@ $('esci').onclick = () => { ricorda(null); location.reload(); };
 
 async function mostra() {
   $('accesso').hidden = !!sessione;
-  $('app').hidden = $('barra').hidden = $('esci').hidden = !sessione;
-  if (sessione) vai('outfit');
+  $('app').hidden = $('esci').hidden = !sessione;
+  $('barra').hidden = true;
+  if (sessione) apri();
   if (sessione) await carica();
 }
 
@@ -950,7 +977,7 @@ $('accesso').onsubmit = async e => {
   } catch (err) { dì(err.message); }
 };
 
-mostra().catch(e => { dì(e.message + ' - rientra'); ricorda(null); $('accesso').hidden = false; $('app').hidden = $('barra').hidden = $('esci').hidden = true; });
+mostra().catch(e => { dì(e.message + ' - rientra'); ricorda(null); $('accesso').hidden = false; $('app').hidden = $('barra').hidden = $('esci').hidden = $('indietro').hidden = true; });
 </script>
 </body>
 </html>
