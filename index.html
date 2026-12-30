@@ -54,6 +54,7 @@ dialog .chip{display:inline-block;margin:0 4px 8px 0}
 #s-menu button{display:flex;align-items:center;gap:16px;width:100%;margin:12px 0;padding:22px 18px;
   font-size:1.25rem;font-weight:600;text-align:left}
 #s-menu b{font-size:2rem}
+.lavare{background:var(--acc);color:#fff;border-radius:14px;padding:12px 16px;text-align:center}
 .card.fisso{outline:3px solid var(--acc)}
 .pezzi{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;margin-bottom:6px}
 .vuoto{color:var(--grigio);text-align:center;padding:28px 12px;background:#fff;border-radius:16px;grid-column:1/-1}
@@ -89,6 +90,7 @@ nav button[aria-current=true]{color:var(--acc);font-weight:700;box-shadow:inset 
 <div id="app" hidden>
   <section id="s-menu">
     <h2>Cosa vuoi aprire?</h2>
+    <p class="lavare" hidden></p>
     <button data-app="armadio"><b>👗</b>Il mio armadio</button>
     <button data-app="piante"><b>🪴</b>Le mie piante</button>
   </section>
@@ -120,6 +122,7 @@ nav button[aria-current=true]{color:var(--acc);font-weight:700;box-shadow:inset 
   <section id="s-capi" hidden>
     <h2>I miei capi</h2>
     <p class="aiuto">Tutto quello che hai nell'armadio. Tocca una categoria per filtrare.</p>
+    <p class="lavare" hidden></p>
     <div id="filtri" class="riga"></div>
     <div id="capi" class="griglia"></div>
   </section>
@@ -397,6 +400,11 @@ async function disegnaCapi() {
   $('filtri').replaceChildren(...['', ...presenti].map(k => bottone(
     k ? `${nome(k)} (${capi.filter(c => c.cat === k).length})` : `Tutti (${capi.length})`,
     () => { filtro = k; return disegnaCapi(); }, filtro === k)));
+  const sporchi = capi.filter(c => c.sporco).length;
+  for (const p of document.querySelectorAll('.lavare')) {
+    p.hidden = sporchi < 5;
+    p.textContent = `🧺 ${sporchi} capi da lavare: è ora della lavatrice`;
+  }
   const nodi = [];
   for (const c of capi.filter(c => !filtro || c.cat === filtro)) {
     const note = [c.preferito && '★', ZONE[zona(c)], c.sporco && 'in lavaggio'].filter(Boolean).join(' · ');
@@ -645,6 +653,12 @@ async function chePianta() {
   }));
 }
 
+function annaffia(p) {
+  const oggi = iso(new Date());
+  p.annaffiata = oggi;
+  p.storico = [...new Set([...(p.storico || []), oggi])].sort().slice(-30);
+}
+
 const cambiaPianta = (id, fn) => cambiaDati('piante', tutte => { if (tutte[id]) fn(tutte[id]); });
 
 async function disegnaPiante() {
@@ -654,7 +668,7 @@ async function disegnaPiante() {
     const d = card([p.nome, acqua(p)[1], avviso(p)].filter(Boolean).join(' · '));
     if (p.foto.length) d.append(await immagine(percorsoFoto(p.foto.at(-1).id)).catch(() => vuoto('foto in arrivo')));
     d.append(bottone('Apri', () => apriPianta(id)), bottone('💧 Annaffiata', async () => {
-      await cambiaPianta(id, x => x.annaffiata = iso(new Date()));
+      await cambiaPianta(id, annaffia);
       await disegnaPiante();
     }, p.annaffiata === iso(new Date())));
     nodi.push(d);
@@ -668,7 +682,8 @@ async function apriPianta(id) {
   const p = dati.piante[id];
   $('p-nome').value = p.nome;
   $('p-ogni').value = p.ogni || 7;
-  $('p-stato').textContent = [acqua(p)[1], avviso(p)].filter(Boolean).join(' · ');
+  const ultime = (p.storico || []).slice(-5).reverse().map(g => g.slice(8) + '/' + g.slice(5, 7)).join(', ');
+  $('p-stato').textContent = [acqua(p)[1], avviso(p), ultime && 'Annaffiata il ' + ultime].filter(Boolean).join(' · ');
   const nodi = [];
   for (const f of [...p.foto].reverse()) {
     const d = card(new Date(f.quando).toLocaleDateString('it-IT') + (f.giallo == null ? '' : ` · giallo ${f.giallo}%`));
@@ -703,7 +718,7 @@ $('p-salva').onclick = nellaPianta(async () => {
   await disegnaPiante();
 });
 $('p-acqua').onclick = nellaPianta(async () => {
-  await cambiaPianta(piantaAperta, p => p.annaffiata = iso(new Date()));
+  await cambiaPianta(piantaAperta, annaffia);
   await disegnaPiante();
   await apriPianta(piantaAperta);
 });
